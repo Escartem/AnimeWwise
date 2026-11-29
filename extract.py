@@ -168,7 +168,10 @@ class WwiseExtract:
 
 		def process_file(file):
 			if mapper is not None:
-				key = mapper.get_key(file[0].split(".")[0])
+				ident = file[0].split(".")[0]
+				key = mapper.get_key(ident)
+				if key is None:
+					key = mapper.get_bank_key(ident, source_path or relpath, file[2])
 
 				# and override the method with a manual dict lookup
 				
@@ -177,7 +180,6 @@ class WwiseExtract:
 				# 	key = [banks["banks"][_id], ""]
 			else:
 				key = None
-			bank_names = mapper.get_bank_keys(file[0].rsplit('.', 1)[0], source_path or relpath, file[2]) if mapper and key is None else []
 
 			file_data = {
 				"source": relpath,
@@ -195,11 +197,12 @@ class WwiseExtract:
 
 			file_data["metadata"] = parsed_wem
 
-			if key is not None or bank_names:
-				mapped_names = [key[0]] if key is not None else bank_names
-				for mapped_name in mapped_names:
-					self.add_mapped_file(mapped_name, file_data, filename, skip_source, hdiff,
-						file in old_files[0] if hdiff else False)
+			if key is not None:
+				name = key[0]
+				if hdiff:
+					name = ("new_files\\" if file in old_files[0] else "changed_files\\") + name
+				parts = f"{filename}\\{name}.wem".split("\\")
+				self.add_to_structure(parts[1:] if skip_source else parts, file_data)
 			else:
 				temp = base["folders"]
 
@@ -230,12 +233,6 @@ class WwiseExtract:
 			self.update_progress(pos, len(files), 1)
 
 		self.file_structure = base
-
-	def add_mapped_file(self, name, meta, filename, skip_source, hdiff, is_new):
-		if hdiff:
-			name = ('new_files\\' if is_new else 'changed_files\\') + name
-		parts = f"{filename}\\{name}.wem".split('\\')
-		self.add_to_structure(parts[1:] if skip_source else parts, meta)
 
 	def add_to_structure(self, parts, meta):
 		current_level = self.file_structure
