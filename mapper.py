@@ -1,7 +1,14 @@
 # reader for the .map format i've made to improve reading speed and mapping size
+import hashlib
 import io
 import json
 from filereader import FileReader
+
+
+def bank_media_key(language, package, ident, size):
+	# External path hashes and package-local media IDs use different inputs.
+	identity = f"{language.casefold()}/{package.casefold()}/{ident}/{size}"
+	return hashlib.blake2b(identity.encode("utf-8"), digest_size=8, person=b"HSR bank media").hexdigest()
 
 
 class Mapper:
@@ -95,7 +102,7 @@ class Mapper:
 
 		# read config
 		game_size = reader.ReadInt8()
-		game = reader.ReadBytes(game_size).decode("utf-8")
+		self.game = game = reader.ReadBytes(game_size).decode("utf-8")
 
 		infos = {
 			"game": games[game],
@@ -176,6 +183,26 @@ class Mapper:
 		print(f": {n_keys} keys")
 		if hasMusic:
 			print(f": {n_music} musics")
+
+	def get_bank_key(self, ident, source, size):
+		"""Name only verified complete bank media in the selected language/package."""
+		if self.mode != "MAP" or self.game != "hkrpg":
+			return None
+		parts = str(source).replace('\\', '/').casefold().split('/')
+		package = parts[-1]
+		if not package.startswith("vobanks") or not package.endswith(".pck"):
+			return None
+
+		def lookup(language):
+			return self.get_key(bank_media_key(language, package, ident, size))
+
+		for language in self.languages:
+			if language.casefold() in parts[:-1]:
+				return lookup(language)
+		# A copied PCK may have no language folder. Name it only when the
+		# package/media/size combination identifies a single mapped language.
+		matches = [key for language in self.languages if (key := lookup(language)) is not None]
+		return matches[0] if len(matches) == 1 else None
 
 	def get_key(self, key, addLang=False):
 		if self.mode == "MAP":

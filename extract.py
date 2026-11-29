@@ -83,9 +83,9 @@ class WwiseExtract:
 			data = f.read()
 			f.close()
 
-		self.get_wems(data, os.path.basename(_input), hdiff, os.path.relpath(_input, start=base_path))
+		self.get_wems(data, os.path.basename(_input), hdiff, os.path.relpath(_input, start=base_path), _input)
 
-	def get_wems(self, data, filename, hdiff, relpath):
+	def get_wems(self, data, filename, hdiff, relpath, source_path=None):
 		files = wavescan.get_data(data, filename)
 		
 		if hdiff is not None:
@@ -96,7 +96,7 @@ class WwiseExtract:
 			hdiff_files, data = self.get_hdiff_files(data, hdiff_data, filename)
 			files = self.compare_diff(files, hdiff_files)
 
-		self.map_names(files, filename, relpath, hdiff is not None, data)
+		self.map_names(files, filename, relpath, hdiff is not None, data, source_path=source_path)
 
 	def compare_diff(self, old, new):
 		old_dict = {file[0]:file[2] for file in old}
@@ -149,7 +149,7 @@ class WwiseExtract:
 
 		return files, data
 	
-	def map_names(self, files, filename, relpath, hdiff=False, data=None, skip_source=True):
+	def map_names(self, files, filename, relpath, hdiff=False, data=None, skip_source=True, source_path=None):
 		# disable skip source if required
 		mapper = self.mapper
 		base = self.file_structure
@@ -168,7 +168,10 @@ class WwiseExtract:
 
 		def process_file(file):
 			if mapper is not None:
-				key = mapper.get_key(file[0].split(".")[0])
+				ident = file[0].split(".")[0]
+				key = mapper.get_key(ident)
+				if key is None:
+					key = mapper.get_bank_key(ident, source_path or relpath, file[2])
 
 				# and override the method with a manual dict lookup
 				
@@ -195,17 +198,11 @@ class WwiseExtract:
 			file_data["metadata"] = parsed_wem
 
 			if key is not None:
+				name = key[0]
 				if hdiff:
-					if file in old_files[0]:
-						key[0] = f"new_files\\{key[0]}"
-					else:
-						key[0] = f"changed_files\\{key[0]}"
-
-				parts = f"{filename}\\{key[0]}.wem".split("\\")
-				if skip_source:
-					parts = parts[1:]
-
-				self.add_to_structure(parts, file_data)
+					name = ("new_files\\" if file in old_files[0] else "changed_files\\") + name
+				parts = f"{filename}\\{name}.wem".split("\\")
+				self.add_to_structure(parts[1:] if skip_source else parts, file_data)
 			else:
 				temp = base["folders"]
 
