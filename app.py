@@ -48,6 +48,8 @@ class BackgroundWorker(QObject):
 			self.input = data["input"]
 			self.map = data["map"]
 			self.diff = data["diff"]
+		if action == "remap":
+			self.map = data["map"]
 		if action == "extract":
 			self.input = data["input"]
 			self.files = data["files"]
@@ -65,6 +67,12 @@ class BackgroundWorker(QObject):
 				return
 			print("Building file structure...")
 			self.finished.emit({"action": "load", "content": fileStructure})
+		if self.action == "remap":
+			try:
+				fileStructure = self.extract.remap(self.map)
+				self.finished.emit({"action": "remap", "content": fileStructure})
+			except Exception as e:
+				self.finished.emit({"action": "error", "content": {"msg": f"Failed to apply mapping: {e}", "state": 3}})
 		if self.action == "extract":
 			if len(self.files) == 0:
 				self.finished.emit({"action": "error", "content": {"msg": "Nothing selected !", "state": 2}})
@@ -190,6 +198,7 @@ class AnimeWwise(QMainWindow):
 		}
 		self.format = "wav"
 		self.fileStructure = {"folders": {}, "files": []}
+		self.hasLoadedFiles = False
 		self.setupActions()
 		sys.stdout = TextEditStream(self.console)
 		self.extract = extract.WwiseExtract()
@@ -266,6 +275,24 @@ class AnimeWwise(QMainWindow):
 
 		self.searchAsset.textChanged.connect(lambda: self.filterAsset())
 
+		self.selectedMapIndex = 0
+		self.mappingMenu = self.menuBar().addMenu("Asset map")
+		self.menuBar().insertMenu(self.menuView.menuAction(), self.mappingMenu)
+		self.mappingGroup = QActionGroup(self)
+		self.mappingGroup.setExclusive(True)
+		self.mappingActions = []
+		map_names = ["No map", *[f'{e["game"]} - v{e["version"]}' for e in self.maps]]
+		for index, name in enumerate(map_names):
+			action = QAction(name, self)
+			action.setCheckable(True)
+			action.setData(index)
+			action.setChecked(index == self.selectedMapIndex)
+			self.mappingMenu.addAction(action)
+			self.mappingGroup.addAction(action)
+			self.mappingActions.append(action)
+		self.mappingGroup.triggered.connect(self.selectMapAction)
+		self.assetMap.currentIndexChanged.connect(self.selectAssetMap)
+
 		# output format
 		formats = ["wem (fastest)", "wav (fast)", "mp3 (slow)", "ogg (slow)"]
 		action_group = QActionGroup(self)
@@ -335,16 +362,30 @@ class AnimeWwise(QMainWindow):
 		if data["action"] == "load":
 			self.fileStructure = data["content"]
 			self.updateTreeWidget(self.fileStructure)
+			self.hasLoadedFiles = True
 			self.loadFilesButton.setEnabled(True)
+			self.setMapControlsEnabled(True)
 			self.setExtractionState(True)
 			self.tabs.setCurrentIndex(1)
 			print("Done !")
+		if data["action"] == "remap":
+			self.fileStructure = data["content"]
+			self.filterAsset()
+			self.loadFilesButton.setEnabled(True)
+			self.setMapControlsEnabled(True)
+			self.setExtractionState(True)
+			print("Mapping updated without rescanning files.")
 		if data["action"] == "error":
 			QMessageBox.warning(None, "Warning", data["content"]["msg"], QMessageBox.Ok)
 			state = data["content"]["state"]
 			if state == 1:
 				self.loadFilesButton.setEnabled(True)
+				self.setMapControlsEnabled(True)
 			if state == 2:
+				self.setExtractionState(True)
+			if state == 3:
+				self.loadFilesButton.setEnabled(True)
+				self.setMapControlsEnabled(True)
 				self.setExtractionState(True)
 		if data["action"] == "extract":
 			self.setExtractionState(True)
@@ -376,14 +417,11 @@ class AnimeWwise(QMainWindow):
 		if not self.folders["input"]:
 			self.currentInput = os.path.dirname(path[0])
 
-		_map = self.assetMap.currentIndex()
-		if _map != 0:
-			_map = self.maps[_map-1]["name"]
-		else:
-			_map = None
+		_map = self.getSelectedMap()
 
 		self.resetTreeWidget()
 		self.loadFilesButton.setEnabled(False)
+		self.setMapControlsEnabled(False)
 
 		# why is all this required for threading damnit
 		self.backgroundThread = QThread()
@@ -395,6 +433,52 @@ class AnimeWwise(QMainWindow):
 		self.backgroundWorker.finished.connect(self.backgroundWorker.deleteLater)
 		self.backgroundThread.finished.connect(self.backgroundThread.deleteLater)
 
+		self.backgroundWorker.progress.connect(self.progressBarSlot)
+		self.backgroundThread.start()
+
+	def getSelectedMap(self):
+		if self.selectedMapIndex == 0:
+			return None
+		return self.maps[self.selectedMapIndex-1]["name"]
+
+	def selectMapAction(self, action):
+		self.selectAssetMap(action.data())
+
+	def selectAssetMap(self, index):
+		index = int(index)
+		if index == self.selectedMapIndex:
+			return
+
+		self.selectedMapIndex = index
+		self.mappingActions[index].setChecked(True)
+		if self.assetMap.currentIndex() != index:
+			previous_block_state = self.assetMap.blockSignals(True)
+			self.assetMap.setCurrentIndex(index)
+			self.assetMap.blockSignals(previous_block_state)
+		self.applyMapping()
+
+	def setMapControlsEnabled(self, enabled):
+		self.mappingMenu.setEnabled(enabled)
+		self.assetMap.setEnabled(enabled)
+
+	def applyMapping(self):
+		if not self.hasLoadedFiles:
+			return
+
+		_map = self.getSelectedMap()
+
+		self.setMapControlsEnabled(False)
+		self.loadFilesButton.setEnabled(False)
+		self.setExtractionState(False)
+
+		self.backgroundThread = QThread()
+		self.backgroundWorker = BackgroundWorker("remap", self.extract, {"map": _map})
+		self.backgroundWorker.moveToThread(self.backgroundThread)
+		self.backgroundThread.started.connect(self.backgroundWorker.run)
+		self.backgroundWorker.finished.connect(self.handleFinished)
+		self.backgroundWorker.finished.connect(self.backgroundThread.quit)
+		self.backgroundWorker.finished.connect(self.backgroundWorker.deleteLater)
+		self.backgroundThread.finished.connect(self.backgroundThread.deleteLater)
 		self.backgroundWorker.progress.connect(self.progressBarSlot)
 		self.backgroundThread.start()
 
@@ -428,7 +512,9 @@ class AnimeWwise(QMainWindow):
 	def resetTreeWidget(self):
 		self.treeWidget.clear()
 		self.fileStructure = {"folders": {}, "files": []}
+		self.hasLoadedFiles = False
 		self.audioInfoLabel.setText("Click on an audio file to get more infos !")
+		self.setMapControlsEnabled(True)
 		self.setExtractionState(False)
 
 	def updateTreeWidget(self, structure):

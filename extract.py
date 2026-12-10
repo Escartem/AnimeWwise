@@ -25,6 +25,9 @@ class WwiseExtract:
 		self.allocator = Allocator()
 		self.hdiff_dir = None
 		self.maps = {}
+		self.mapper = None
+		self.active_map_name = None
+		self.scanned_files = []
 
 	### loading files ###
 
@@ -40,15 +43,31 @@ class WwiseExtract:
 
 		return self.maps[map_name]
 
+	def select_map(self, _map):
+		map_name = _map.split(".")[0] if _map is not None else None
+
+		if map_name != self.active_map_name:
+			if self.mapper is not None:
+				self.mapper.reset()
+			if self.active_map_name is not None:
+				self.maps.pop(self.active_map_name, None)
+			self.mapper = None
+			self.active_map_name = None
+
+		if map_name is not None:
+			self.mapper = self.load_map(_map)
+			self.active_map_name = map_name
+
+		return self.mapper
+
 	def load_folder(self, _map, files, diff_path, base_path, progress):
 		self.progress = progress
 		self.steps = 1
 
-		self.mapper = None
-		if _map is not None:
-			self.mapper = self.load_map(_map)
+		self.select_map(_map)
 		
 		self.file_structure = {"folders": {}, "files": []}
+		self.scanned_files = []
 
 		hdiff_files = []
 		if diff_path != "":
@@ -151,14 +170,11 @@ class WwiseExtract:
 		return files, data
 	
 	def map_names(self, files, filename, relpath, hdiff=False, data=None, skip_source=True):
-		# disable skip source if required
-		mapper = self.mapper
-		base = self.file_structure
-
 		if hdiff:
 			old_files = files
-			filename = f"{filename} (hdiff)"
 			files = [*files[0], *files[1]]
+		else:
+			old_files = None
 
 		# in case of manual use of mapping, use this
 		# load json here
@@ -167,18 +183,8 @@ class WwiseExtract:
 		# banks = json.loads(handle.read())
 		# handle.close()
 
-		def process_file(file):
-			if mapper is not None:
-				key = mapper.get_key(file[0].split(".")[0])
-
-				# and override the method with a manual dict lookup
-				
-				# _id = file[0].split(".")[0]
-				# if _id in list(banks["banks"].keys()):
-				# 	key = [banks["banks"][_id], ""]
-			else:
-				key = None
-
+		pos = 0
+		for file in files:
 			file_data = {
 				"source": relpath,
 				"size": file[2],
@@ -190,53 +196,77 @@ class WwiseExtract:
 			wem_data = data[file_data["offset"]:file_data["offset"]+file_data["size"]]
 			parsed_wem = wwise.parse_wwise(wem_data, f"{file[3]}:{file[0]}:{file[1]}", file[0])
 
-			if not parsed_wem:
-				return
+			if parsed_wem:
+				file_data["metadata"] = parsed_wem
+				is_new = hdiff and file in old_files[0]
+				scanned_file = {
+					"file": file,
+					"filename": filename,
+					"relpath": relpath,
+					"hdiff": hdiff,
+					"is_new": is_new,
+					"metadata": parsed_wem,
+					"skip_source": skip_source
+				}
+				self.scanned_files.append(scanned_file)
+				self.add_mapped_file(scanned_file)
 
-			file_data["metadata"] = parsed_wem
-
-			if key is not None:
-				if hdiff:
-					if file in old_files[0]:
-						key[0] = f"new_files\\{key[0]}"
-					else:
-						key[0] = f"changed_files\\{key[0]}"
-
-				parts = f"{filename}\\{key[0]}.wem".split("\\")
-				if skip_source:
-					parts = parts[1:]
-
-				self.add_to_structure(parts, file_data)
-			else:
-				temp = base["folders"]
-
-				if not skip_source:
-					if filename not in temp:
-						temp[filename] = {"folders": {}, "files": []}
-					temp = temp[filename]["folders"]
-				
-				if hdiff:
-					if file in old_files[0]:
-						if "new_files" not in temp:
-							temp["new_files"] = {"folders": {}, "files": []}
-						temp = temp["new_files"]["folders"]
-
-					if file in old_files[1]:
-						if "changed_files" not in temp:
-							temp["changed_files"] = {"folders": {}, "files": []}
-						temp = temp["changed_files"]["folders"]
-
-				if "unmapped" not in temp:
-					temp["unmapped"] = {"folders": {}, "files": []}
-				temp["unmapped"]["files"].append([file[0], file_data])
-		
-		pos = 0
-		for file in files:
-			process_file(file)
 			pos += 1
 			self.update_progress(pos, len(files), 1, update_total=False)
 
-		self.file_structure = base
+	def remap(self, _map):
+		self.select_map(_map)
+		self.file_structure = {"folders": {}, "files": []}
+		for scanned_file in self.scanned_files:
+			self.add_mapped_file(scanned_file)
+		return self.file_structure
+
+	def add_mapped_file(self, scanned_file):
+		file = scanned_file["file"]
+		filename = scanned_file["filename"]
+		relpath = scanned_file["relpath"]
+		hdiff = scanned_file["hdiff"]
+		is_new = scanned_file["is_new"]
+		metadata = scanned_file["metadata"]
+		display_filename = f"{filename} (hdiff)" if hdiff else filename
+		mapper = self.mapper
+		key = mapper.get_key(file[0].split(".")[0]) if mapper is not None else None
+
+		file_data = {
+			"source": relpath,
+			"size": file[2],
+			"offset": file[1],
+			"original_name": file[0],
+			"metadata": metadata
+		}
+
+		if key is not None:
+			if hdiff:
+				category = "new_files" if is_new else "changed_files"
+				key[0] = f"{category}\\{key[0]}"
+
+			parts = f"{display_filename}\\{key[0]}.wem".split("\\")
+			if scanned_file["skip_source"]:
+				parts = parts[1:]
+
+			self.add_to_structure(parts, file_data)
+		else:
+			temp = self.file_structure["folders"]
+
+			if not scanned_file["skip_source"]:
+				if display_filename not in temp:
+					temp[display_filename] = {"folders": {}, "files": []}
+				temp = temp[display_filename]["folders"]
+
+			if hdiff:
+				category = "new_files" if is_new else "changed_files"
+				if category not in temp:
+					temp[category] = {"folders": {}, "files": []}
+				temp = temp[category]["folders"]
+
+			if "unmapped" not in temp:
+				temp["unmapped"] = {"folders": {}, "files": []}
+			temp["unmapped"]["files"].append([file[0], file_data])
 
 	def add_to_structure(self, parts, meta):
 		current_level = self.file_structure
@@ -427,6 +457,8 @@ class WwiseExtract:
 
 	def reset(self):
 		self.mapper = None
+		self.active_map_name = None
+		self.scanned_files = []
 		for e in self.maps.values():
 			e.reset()
 		self.maps.clear()
