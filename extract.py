@@ -31,12 +31,16 @@ class WwiseExtract:
 
 	### loading files ###
 
+	def map_key(self, _map):
+		return os.path.abspath(_map) if os.path.isabs(_map) else _map.split(".")[0]
+
 	def load_map(self, _map):
-		map_name = _map.split(".")[0]
+		map_name = self.map_key(_map)
 
 		if map_name not in self.maps or self.maps[map_name] is None:
 			print("Map load required !")
-			mapper = Mapper(path(cwd, f"maps/{_map}"))
+			mapping_file = _map if os.path.isabs(_map) else path(cwd, "maps", _map)
+			mapper = Mapper(mapping_file)
 			self.maps[map_name] = mapper
 		else:
 			print("Mapping already loaded, skipping")
@@ -44,7 +48,7 @@ class WwiseExtract:
 		return self.maps[map_name]
 
 	def select_map(self, _map):
-		map_name = _map.split(".")[0] if _map is not None else None
+		map_name = self.map_key(_map) if _map is not None else None
 
 		if map_name != self.active_map_name:
 			if self.mapper is not None:
