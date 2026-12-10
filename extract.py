@@ -69,12 +69,13 @@ class WwiseExtract:
 		print(f"\nLoading {len(files)} files...")
 		for file in files:
 			pos += 1
-			self.update_progress(pos, len(files), 1)
+			self.progress(["file", 0])
 
 			hdiff = None
 			if f"{os.path.basename(file)}.hdiff" in hdiff_files:
 				hdiff = path(diff_path, hdiff_files[hdiff_files.index(f"{os.path.basename(file)}.hdiff")])
 			self.load_file(file, hdiff, base_path)
+			self.update_progress(pos, len(files), 1, update_file=False)
 
 		return self.file_structure
 
@@ -233,7 +234,7 @@ class WwiseExtract:
 		for file in files:
 			process_file(file)
 			pos += 1
-			self.update_progress(pos, len(files), 1)
+			self.update_progress(pos, len(files), 1, update_total=False)
 
 		self.file_structure = base
 
@@ -417,10 +418,12 @@ class WwiseExtract:
 		
 	### other ###
 
-	def update_progress(self, current, total, step):
+	def update_progress(self, current, total, step, update_total=True, update_file=True):
 		base = 100 / self.steps
-		self.progress(["total", current * base / total + base * (step - 1)])
-		self.progress(["file", current * 100 / total])
+		if update_total:
+			self.progress(["total", current * base / total + base * (step - 1)])
+		if update_file:
+			self.progress(["file", current * 100 / total])
 
 	def reset(self):
 		self.mapper = None
