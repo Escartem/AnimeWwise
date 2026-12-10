@@ -48,6 +48,8 @@ class BackgroundWorker(QObject):
 			self.input = data["input"]
 			self.map = data["map"]
 			self.diff = data["diff"]
+		if action == "remap":
+			self.map = data["map"]
 		if action == "extract":
 			self.input = data["input"]
 			self.files = data["files"]
@@ -65,6 +67,12 @@ class BackgroundWorker(QObject):
 				return
 			print("Building file structure...")
 			self.finished.emit({"action": "load", "content": fileStructure})
+		if self.action == "remap":
+			try:
+				fileStructure = self.extract.remap(self.map)
+				self.finished.emit({"action": "remap", "content": fileStructure})
+			except Exception as e:
+				self.finished.emit({"action": "error", "content": {"msg": f"Failed to apply mapping: {e}", "state": 3}})
 		if self.action == "extract":
 			if len(self.files) == 0:
 				self.finished.emit({"action": "error", "content": {"msg": "Nothing selected !", "state": 2}})
@@ -190,6 +198,7 @@ class AnimeWwise(QMainWindow):
 		}
 		self.format = "wav"
 		self.fileStructure = {"folders": {}, "files": []}
+		self.hasLoadedFiles = False
 		self.setupActions()
 		sys.stdout = TextEditStream(self.console)
 		self.extract = extract.WwiseExtract()
@@ -243,7 +252,13 @@ class AnimeWwise(QMainWindow):
 		self.pckLoadTypeCombo.currentIndexChanged.connect(self.loadTypeChange)
 		self.loadType = "folder"
 
-		self.assetMap.addItems(["No map", *[f'{e["game"]} - v{e["version"]}' for e in self.maps]])
+		self.customMaps = []
+		self.loadCustomMapIndex = len(self.maps) + 1
+		self.assetMap.addItems([
+			"No map",
+			*[f'{e["game"]} - v{e["version"]}' for e in self.maps],
+			"Load custom map..."
+		])
 
 		self.setExtractionState(False)
 
@@ -265,6 +280,28 @@ class AnimeWwise(QMainWindow):
 		self.actionDiscord.triggered.connect(lambda: self.openLink(2))
 
 		self.searchAsset.textChanged.connect(lambda: self.filterAsset())
+
+		self.selectedMapIndex = 0
+		self.mappingMenu = self.menuBar().addMenu("Asset map")
+		self.menuBar().insertMenu(self.menuView.menuAction(), self.mappingMenu)
+		self.mappingGroup = QActionGroup(self)
+		self.mappingGroup.setExclusive(True)
+		self.mappingActions = []
+		map_names = [
+			"No map",
+			*[f'{e["game"]} - v{e["version"]}' for e in self.maps],
+			"Load custom map..."
+		]
+		for index, name in enumerate(map_names):
+			action = QAction(name, self)
+			action.setCheckable(True)
+			action.setData(index)
+			action.setChecked(index == self.selectedMapIndex)
+			self.mappingMenu.addAction(action)
+			self.mappingGroup.addAction(action)
+			self.mappingActions.append(action)
+		self.mappingGroup.triggered.connect(self.selectMapAction)
+		self.assetMap.currentIndexChanged.connect(self.selectAssetMap)
 
 		# output format
 		formats = ["wem (fastest)", "wav (fast)", "mp3 (slow)", "ogg (slow)"]
@@ -335,16 +372,30 @@ class AnimeWwise(QMainWindow):
 		if data["action"] == "load":
 			self.fileStructure = data["content"]
 			self.updateTreeWidget(self.fileStructure)
+			self.hasLoadedFiles = True
 			self.loadFilesButton.setEnabled(True)
+			self.setMapControlsEnabled(True)
 			self.setExtractionState(True)
 			self.tabs.setCurrentIndex(1)
 			print("Done !")
+		if data["action"] == "remap":
+			self.fileStructure = data["content"]
+			self.filterAsset()
+			self.loadFilesButton.setEnabled(True)
+			self.setMapControlsEnabled(True)
+			self.setExtractionState(True)
+			print("Mapping updated without rescanning files.")
 		if data["action"] == "error":
 			QMessageBox.warning(None, "Warning", data["content"]["msg"], QMessageBox.Ok)
 			state = data["content"]["state"]
 			if state == 1:
 				self.loadFilesButton.setEnabled(True)
+				self.setMapControlsEnabled(True)
 			if state == 2:
+				self.setExtractionState(True)
+			if state == 3:
+				self.loadFilesButton.setEnabled(True)
+				self.setMapControlsEnabled(True)
 				self.setExtractionState(True)
 		if data["action"] == "extract":
 			self.setExtractionState(True)
@@ -376,14 +427,11 @@ class AnimeWwise(QMainWindow):
 		if not self.folders["input"]:
 			self.currentInput = os.path.dirname(path[0])
 
-		_map = self.assetMap.currentIndex()
-		if _map != 0:
-			_map = self.maps[_map-1]["name"]
-		else:
-			_map = None
+		_map = self.getSelectedMap()
 
 		self.resetTreeWidget()
 		self.loadFilesButton.setEnabled(False)
+		self.setMapControlsEnabled(False)
 
 		# why is all this required for threading damnit
 		self.backgroundThread = QThread()
@@ -395,6 +443,95 @@ class AnimeWwise(QMainWindow):
 		self.backgroundWorker.finished.connect(self.backgroundWorker.deleteLater)
 		self.backgroundThread.finished.connect(self.backgroundThread.deleteLater)
 
+		self.backgroundWorker.progress.connect(self.progressBarSlot)
+		self.backgroundThread.start()
+
+	def getSelectedMap(self):
+		if self.selectedMapIndex == 0:
+			return None
+		if self.selectedMapIndex <= len(self.maps):
+			return self.maps[self.selectedMapIndex-1]["name"]
+		custom_index = self.selectedMapIndex - self.loadCustomMapIndex - 1
+		if 0 <= custom_index < len(self.customMaps):
+			return self.customMaps[custom_index]
+		return None
+
+	def selectMapAction(self, action):
+		self.selectAssetMap(action.data())
+
+	def selectAssetMap(self, index):
+		index = int(index)
+		if index == self.loadCustomMapIndex:
+			self.loadCustomMap()
+			return
+		if index == self.selectedMapIndex:
+			return
+
+		self.selectedMapIndex = index
+		self.mappingActions[index].setChecked(True)
+		if self.assetMap.currentIndex() != index:
+			previous_block_state = self.assetMap.blockSignals(True)
+			self.assetMap.setCurrentIndex(index)
+			self.assetMap.blockSignals(previous_block_state)
+		self.applyMapping()
+
+	def loadCustomMap(self):
+		mapping_file, _ = QFileDialog.getOpenFileName(
+			self,
+			"Select custom asset map",
+			"",
+			"Mapping files (*.map *.json *.tsv);;MAP files (*.map);;JSON files (*.json);;TSV files (*.tsv)"
+		)
+		if not mapping_file:
+			self.restoreMapSelection()
+			return
+
+		mapping_file = os.path.abspath(mapping_file)
+		if mapping_file not in self.customMaps:
+			self.customMaps.append(mapping_file)
+			name = f"Custom - {os.path.basename(mapping_file)}"
+			index = self.assetMap.count()
+			self.assetMap.addItem(name)
+			action = QAction(name, self)
+			action.setCheckable(True)
+			action.setData(index)
+			self.mappingMenu.addAction(action)
+			self.mappingGroup.addAction(action)
+			self.mappingActions.append(action)
+			custom_index = len(self.customMaps) - 1
+		else:
+			custom_index = self.customMaps.index(mapping_file)
+
+		self.selectAssetMap(self.loadCustomMapIndex + 1 + custom_index)
+
+	def restoreMapSelection(self):
+		self.mappingActions[self.selectedMapIndex].setChecked(True)
+		previous_block_state = self.assetMap.blockSignals(True)
+		self.assetMap.setCurrentIndex(self.selectedMapIndex)
+		self.assetMap.blockSignals(previous_block_state)
+
+	def setMapControlsEnabled(self, enabled):
+		self.mappingMenu.setEnabled(enabled)
+		self.assetMap.setEnabled(enabled)
+
+	def applyMapping(self):
+		if not self.hasLoadedFiles:
+			return
+
+		_map = self.getSelectedMap()
+
+		self.setMapControlsEnabled(False)
+		self.loadFilesButton.setEnabled(False)
+		self.setExtractionState(False)
+
+		self.backgroundThread = QThread()
+		self.backgroundWorker = BackgroundWorker("remap", self.extract, {"map": _map})
+		self.backgroundWorker.moveToThread(self.backgroundThread)
+		self.backgroundThread.started.connect(self.backgroundWorker.run)
+		self.backgroundWorker.finished.connect(self.handleFinished)
+		self.backgroundWorker.finished.connect(self.backgroundThread.quit)
+		self.backgroundWorker.finished.connect(self.backgroundWorker.deleteLater)
+		self.backgroundThread.finished.connect(self.backgroundThread.deleteLater)
 		self.backgroundWorker.progress.connect(self.progressBarSlot)
 		self.backgroundThread.start()
 
@@ -428,7 +565,9 @@ class AnimeWwise(QMainWindow):
 	def resetTreeWidget(self):
 		self.treeWidget.clear()
 		self.fileStructure = {"folders": {}, "files": []}
+		self.hasLoadedFiles = False
 		self.audioInfoLabel.setText("Click on an audio file to get more infos !")
+		self.setMapControlsEnabled(True)
 		self.setExtractionState(False)
 
 	def updateTreeWidget(self, structure):

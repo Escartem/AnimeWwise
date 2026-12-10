@@ -62,6 +62,56 @@ class MappingLoadingTests(unittest.TestCase):
             ["voice\\SideX\\sys2\\herta\\SideX_sys2_herta_133_m", "Chinese(PRC)"],
         )
 
+    def test_custom_json_mapping_loads_by_extension(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mapping = Path(directory) / "custom.json"
+            mapping.write_text(
+                '{"3fe302b037275600": "voice\\\\chapter4\\\\76\\\\player\\\\custom"}',
+                encoding="utf-8",
+            )
+            mapper = self.load(mapping)
+        self.assertEqual(
+            mapper.get_key("3fe302b037275600"),
+            ["voice\\chapter4\\76\\player\\custom"],
+        )
+
+    def test_custom_tsv_mapping_loads_by_extension(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mapping = Path(directory) / "custom.tsv"
+            mapping.write_text(
+                "3fe302b037275600\tvoice\\chapter4\\76\\player\\custom\n",
+                encoding="utf-8",
+            )
+            mapper = self.load(mapping)
+        self.assertEqual(
+            mapper.get_key("3fe302b037275600"),
+            ["voice\\chapter4\\76\\player\\custom"],
+        )
+
+    def test_custom_mappings_print_loading_summary(self):
+        examples = {
+            "custom.json": '{"hash1": "voice\\\\one", "hash2": "voice\\\\two"}',
+            "custom.tsv": "hash1\tvoice\\one\nhash2\tvoice\\two\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for filename, contents in examples.items():
+                mapping = Path(directory) / filename
+                mapping.write_text(contents, encoding="utf-8")
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    Mapper(mapping)
+                self.assertIn(f"> Loading {mapping.suffix[1:].upper()} mapping", output.getvalue())
+                self.assertIn("> Finished loading mapping", output.getvalue())
+                self.assertIn(": 2 mapped files", output.getvalue())
+                self.assertIn(": 2 keys", output.getvalue())
+
+    def test_unsupported_custom_mapping_extension_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mapping = Path(directory) / "custom.txt"
+            mapping.write_text("mapping", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Unsupported mapping file type"):
+                self.load(mapping)
+
 
 if __name__ == "__main__":
     unittest.main()
