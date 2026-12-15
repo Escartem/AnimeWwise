@@ -1,6 +1,7 @@
 # reader for the .map format i've made to improve reading speed and mapping size
 import io
 import json
+import os
 from filereader import FileReader
 
 
@@ -14,42 +15,12 @@ class Mapper:
 		self.files = bytearray()
 		self.music_keys = {}
 
-		### NORMAL MAP LOADING ###
-
+		extension = os.path.splitext(os.fspath(mapping_file))[1].lower()
+		modes = {".map": "MAP", ".json": "JSON", ".tsv": "TSV"}
+		if extension not in modes:
+			raise ValueError(f"Unsupported mapping file type: {extension or 'no extension'}")
 		self.load_data(mapping_file)
-		self.load_map("MAP")
-
-		# you can use the following to load your own mapping instead of the official one
-		# for both cases, comment the 2 lines in the normal mode and uncomment the 2 in your mode
-		# and for both make sure of the following
-		#
-		# key -> the hashed path
-		# value -> without the .wem extension, by default the language is also removed and 
-		# obtained back via addLang param but you can keep it in the path
-		#
-		# example : 3fe302b037275600 -> voice\\chapter4\\76\\player\\chapter4_76_player_118_f
-
-		### JSON MAP LOADING ###
-
-		# make sure the json is in the format {hash: path}
-		# format the path to use *double backward slashes*
-		#
-		# example
-		# {"3fe302b037275600": "voice\\chapter4\\76\\player\\chapter4_76_player_118_f"}
-
-		# self.load_data("maps/yourmap.json")
-		# self.load_map("JSON")
-
-		### TSV MAP LOADING ###
-
-		# make sure it is in the format "hash \t path"
-		# format the path to use *single backward slashes*
-		#
-		# example
-		# 3fe302b037275600	voice\chapter4\76\player\chapter4_76_player_118_f
-
-		# self.load_data("maps/yourmap.tsv")
-		# self.load_map("TSV")
+		self.load_map(modes[extension])
 
 	def load_map(self, mode):
 		self.mode = mode
@@ -57,17 +28,26 @@ class Mapper:
 		if self.mode == "MAP":
 			self.process_map()
 		elif self.mode == "JSON":
+			print("> Loading JSON mapping, this may take a few seconds...")
 			self.keys = json.loads(self.data)
+			self.print_custom_map_summary()
 		elif self.mode == "TSV":
+			print("> Loading TSV mapping, this may take a few seconds...")
 			self.keys = {
 				parts[0]:parts[1]
 				for e in self.data.decode("utf-8").splitlines()
 				if (parts := e.split("\t")) and len(parts) >= 2}
+			self.print_custom_map_summary()
+
+	def print_custom_map_summary(self):
+		print("> Finished loading mapping")
+		print("=-=-= Custom mapping =-=-=")
+		print(f": {len(self.keys)} mapped files")
+		print(f": {len(self.keys)} keys")
 
 	def load_data(self, file):
-		file = open(file, "rb")
-		self.data = file.read()
-		file.close()
+		with open(file, "rb") as mapping_file:
+			self.data = mapping_file.read()
 
 	def process_map(self):
 		reader = FileReader(io.BytesIO(self.data), "little")

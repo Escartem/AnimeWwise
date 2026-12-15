@@ -49,6 +49,7 @@ An easy to use tool to extract audio from some anime games, with the original fi
 > [!NOTE]
 > Diff files are `.hdiff` present in the update patches of the games. If you want to extract an hdiff content, you must have the pck file with the *same name before patch* in the input folder, pck's that do not have a corresponding hdiff file will be extracted normally, when they do have a corresponding hdiff file, *only the hdiff file content is extracted* and not the full pck
 6. Select a mapping
+> You can choose **Load custom map...** from the Asset map dropdown to load a `.map`, `.json` (`{hash: path}`), or `.tsv` (`hash<TAB>path`) mapping file.
 > [!WARNING]
 > By default, the files extracted from the game don't have names, the mappings are here to help restore the original filenames and paths so it's easier to search, there are only mappings for hoyo games and their coverage varies.
 > The mapping does NOT guarantee to recover all the names !
