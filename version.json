@@ -1,11 +1,11 @@
 {
     "version": 223,
-    "mapsVersion": 157,
+    "mapsVersion": 159,
     "maps": [
         {
             "name": "hk4e.map",
             "game": "Genshin Impact",
-            "version": "7.1"
+            "version": "7.3"
         },
         {
             "name": "hkrpg.map",
