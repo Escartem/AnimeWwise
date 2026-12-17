@@ -107,9 +107,9 @@ class WwiseExtract:
 			data = f.read()
 			f.close()
 
-		self.get_wems(data, os.path.basename(_input), hdiff, os.path.relpath(_input, start=base_path))
+		self.get_wems(data, os.path.basename(_input), hdiff, os.path.relpath(_input, start=base_path), _input)
 
-	def get_wems(self, data, filename, hdiff, relpath):
+	def get_wems(self, data, filename, hdiff, relpath, source_path=None):
 		files = wavescan.get_data(data, filename)
 		
 		if hdiff is not None:
@@ -120,7 +120,7 @@ class WwiseExtract:
 			hdiff_files, data = self.get_hdiff_files(data, hdiff_data, filename)
 			files = self.compare_diff(files, hdiff_files)
 
-		self.map_names(files, filename, relpath, hdiff is not None, data)
+		self.map_names(files, filename, relpath, hdiff is not None, data, source_path=source_path)
 
 	def compare_diff(self, old, new):
 		old_dict = {file[0]:file[2] for file in old}
@@ -173,7 +173,7 @@ class WwiseExtract:
 
 		return files, data
 	
-	def map_names(self, files, filename, relpath, hdiff=False, data=None, skip_source=True):
+	def map_names(self, files, filename, relpath, hdiff=False, data=None, skip_source=True, source_path=None):
 		if hdiff:
 			old_files = files
 			files = [*files[0], *files[1]]
@@ -207,6 +207,7 @@ class WwiseExtract:
 					"file": file,
 					"filename": filename,
 					"relpath": relpath,
+					"source_path": source_path or relpath,
 					"hdiff": hdiff,
 					"is_new": is_new,
 					"metadata": parsed_wem,
@@ -234,7 +235,12 @@ class WwiseExtract:
 		metadata = scanned_file["metadata"]
 		display_filename = f"{filename} (hdiff)" if hdiff else filename
 		mapper = self.mapper
-		key = mapper.get_key(file[0].split(".")[0]) if mapper is not None else None
+		key = None
+		if mapper is not None:
+			ident = file[0].split(".")[0]
+			key = mapper.get_key(ident)
+			if key is None:
+				key = mapper.get_bank_key(ident, scanned_file["source_path"], file[2])
 
 		file_data = {
 			"source": relpath,
