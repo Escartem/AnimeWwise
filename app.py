@@ -7,11 +7,13 @@ import extract
 import platform
 import urllib
 import webbrowser
+import tempfile
 from PyQt5 import uic
 from requests import get
 from PyQt5.QtGui import QTextCursor
-from PyQt5.QtCore import QObject, pyqtSignal, pyqtSlot, QThread, QMetaType, Qt
-from PyQt5.QtWidgets import QDesktopWidget, QDialog, QMessageBox, QMainWindow, QApplication, QFileDialog, QHeaderView, QAbstractItemView, QTreeWidgetItem, QAction, QActionGroup
+from PyQt5.QtCore import QObject, pyqtSignal, pyqtSlot, QThread, QMetaType, Qt, QProcess, QUrl
+from PyQt5.QtMultimedia import QMediaContent, QMediaPlayer
+from PyQt5.QtWidgets import QDesktopWidget, QDialog, QMessageBox, QMainWindow, QApplication, QFileDialog, QHeaderView, QAbstractItemView, QTreeWidgetItem, QAction, QActionGroup, QLabel, QPushButton, QSlider, QStyle, QStyleOptionSlider
 
 QMetaType.type("QTextCursor")
 
@@ -33,6 +35,35 @@ class TextEditStream(QObject):
 		self.text_edit.moveCursor(QTextCursor.End)
 		self.text_edit.insertPlainText(text)
 		self.text_edit.moveCursor(QTextCursor.End)
+
+class SeekSlider(QSlider):
+	seekRequested = pyqtSignal(int)
+
+	def mousePressEvent(self, event):
+		if event.button() != Qt.LeftButton:
+			super(SeekSlider, self).mousePressEvent(event)
+			return
+
+		option = QStyleOptionSlider()
+		self.initStyleOption(option)
+		handle = self.style().subControlRect(QStyle.CC_Slider, option, QStyle.SC_SliderHandle, self)
+		if handle.contains(event.pos()):
+			super(SeekSlider, self).mousePressEvent(event)
+			return
+
+		groove = self.style().subControlRect(QStyle.CC_Slider, option, QStyle.SC_SliderGroove, self)
+		span = groove.width() - handle.width()
+		if span <= 0:
+			return
+
+		position = event.pos().x() - groove.left() - handle.width() // 2
+		position = max(0, min(position, span))
+		value = QStyle.sliderValueFromPosition(
+			self.minimum(), self.maximum(), position, span, option.upsideDown
+		)
+		self.setValue(value)
+		self.seekRequested.emit(value)
+		event.accept()
 
 class BackgroundWorker(QObject):
 	finished = pyqtSignal(dict)
@@ -187,6 +218,13 @@ class AnimeWwise(QMainWindow):
 	def __init__(self):
 		super(AnimeWwise, self).__init__()
 		uic.loadUi("gui.ui", self)
+		self.audioPlayer = QMediaPlayer(self)
+		self.audioProcess = QProcess(self)
+		self.audioTempDir = None
+		self.audioConversionPath = None
+		self.pendingAudioKey = None
+		self.playingAudioKey = None
+		self.setupAudioPlayer()
 		self.versions = self.getJson("version")
 		self.version = self.versions["version"]
 		self.maps = self.versions["maps"]
@@ -567,6 +605,9 @@ class AnimeWwise(QMainWindow):
 		self.fileStructure = {"folders": {}, "files": []}
 		self.hasLoadedFiles = False
 		self.audioInfoLabel.setText("Click on an audio file to get more infos !")
+		self.stopAudioPlayback()
+		self.releaseAudioPlayback()
+		self.playButton.setEnabled(False)
 		self.setMapControlsEnabled(True)
 		self.setExtractionState(False)
 
@@ -588,8 +629,6 @@ class AnimeWwise(QMainWindow):
 
 		self.treeWidget.setEditTriggers(QAbstractItemView.NoEditTriggers)
 		self.treeWidget.setDragDropMode(QAbstractItemView.NoDragDrop)
-		self.treeWidget.itemClicked.connect(self.updateAudioPreview)
-
 	def computeFolderSize(self, folder):
 		total_size = 0
 		
@@ -603,17 +642,196 @@ class AnimeWwise(QMainWindow):
 		return total_size
 
 	def updateAudioPreview(self, item, column):
-		file_data = self.searchFiles(self.fileStructure, item.text(0), flatten=True)
-
-		if file_data == {"folders": {}, "files": []}:
+		file_meta = item.data(0, Qt.UserRole)
+		if file_meta is None:
 			self.audioInfoLabel.setText("Click on an audio file to get more infos !")
+			self.playButton.setEnabled(False)
 			return
 
-		meta = file_data["files"][0][1]["metadata"]
+		audio_key = (file_meta["source"], file_meta["offset"], file_meta["size"])
+		if audio_key != (self.playingAudioKey or self.pendingAudioKey):
+			self.stopAudioPlayback()
+			self.releaseAudioPlayback()
+			self.resetPlaybackSlider()
+
+		meta = file_meta["metadata"]
 
 		# show meta
 		text = f'Infos for {item.text(0)} => Channels : {meta["channels"]} | Sample rate : {meta["sampleRate"]} Hz | Bitrate : {meta["avgBitrate"]} kbps | Codec : {meta["codecDisplay"]} | Layout type : {meta["layoutType"]}'
 		self.audioInfoLabel.setText(text)
+		self.playButton.setEnabled(True)
+
+	def setupAudioPlayer(self):
+		self.playButton = QPushButton("Play")
+		self.pauseButton = QPushButton("Pause")
+		self.stopButton = QPushButton("Stop")
+		self.playbackSlider = SeekSlider(Qt.Horizontal)
+		self.playbackTimeLabel = QLabel("00:00 / 00:00")
+
+		self.playerControlsLayout.addWidget(self.playButton)
+		self.playerControlsLayout.addWidget(self.pauseButton)
+		self.playerControlsLayout.addWidget(self.stopButton)
+		self.playerControlsLayout.addWidget(self.playbackSlider, 1)
+		self.playerControlsLayout.addWidget(self.playbackTimeLabel)
+		self.playButton.setEnabled(False)
+		self.pauseButton.setEnabled(False)
+		self.stopButton.setEnabled(False)
+
+		self.playButton.clicked.connect(self.playSelectedAudio)
+		self.pauseButton.clicked.connect(self.audioPlayer.pause)
+		self.stopButton.clicked.connect(self.stopAudioPlayback)
+		self.playbackSlider.sliderMoved.connect(self.audioPlayer.setPosition)
+		self.playbackSlider.seekRequested.connect(self.audioPlayer.setPosition)
+		self.audioPlayer.positionChanged.connect(self.updatePlaybackPosition)
+		self.audioPlayer.durationChanged.connect(self.updatePlaybackDuration)
+		self.audioPlayer.stateChanged.connect(self.updatePlaybackControls)
+		self.audioPlayer.error.connect(self.handlePlaybackError)
+		self.audioProcess.finished.connect(self.handleAudioConversionFinished)
+		self.audioProcess.errorOccurred.connect(self.handleAudioConversionError)
+		self.treeWidget.itemClicked.connect(self.updateAudioPreview)
+		self.treeWidget.itemDoubleClicked.connect(self.playSelectedAudio)
+
+	def getSelectedAudio(self):
+		item = self.treeWidget.currentItem()
+		if item is None:
+			return None
+
+		file_meta = item.data(0, Qt.UserRole)
+		if file_meta is None:
+			return None
+
+		file_path = []
+		parent = item.parent()
+		while parent is not None:
+			file_path.insert(0, parent.text(0))
+			parent = parent.parent()
+
+		return {
+			"name": item.text(0),
+			"path": file_path,
+			"source": file_meta["source"],
+			"offset": file_meta["offset"],
+			"size": file_meta["size"],
+			"original_name": file_meta["original_name"]
+		}
+
+	def playSelectedAudio(self, item=None, column=0):
+		file_meta = self.getSelectedAudio()
+		if file_meta is None:
+			return
+		audio_key = (file_meta["source"], file_meta["offset"], file_meta["size"])
+		if audio_key == self.playingAudioKey:
+			position = self.playbackSlider.value()
+			if position >= self.audioPlayer.duration():
+				position = 0
+			self.audioPlayer.setPosition(position)
+			self.audioPlayer.play()
+			return
+
+		self.stopAudioPlayback()
+		self.releaseAudioPlayback()
+		self.resetPlaybackSlider()
+		self.pendingAudioKey = audio_key
+		self.audioTempDir = tempfile.TemporaryDirectory(prefix="animewwise-audio-")
+		try:
+			self.extract.extract_wem(
+				self.currentInput,
+				[file_meta],
+				self.audioTempDir.name
+			)
+			wem_path = os.path.join(self.audioTempDir.name, *file_meta["path"], file_meta["name"])
+			if not os.path.isfile(wem_path):
+				raise RuntimeError("The selected audio could not be decoded from its source file.")
+
+			wav_path = os.path.splitext(wem_path)[0] + ".wav"
+			self.audioConversionPath = wav_path
+			converter = os.path.join(os.getcwd(), "tools", "vgmstream", "vgmstream-cli.exe")
+			arguments = ["-o", wav_path, wem_path]
+			if platform.system() == "Windows":
+				self.audioProcess.setProgram(converter)
+			else:
+				self.audioProcess.setProgram("wine")
+				arguments.insert(0, converter)
+			self.audioProcess.setArguments(arguments)
+			self.audioProcess.start()
+		except Exception as error:
+			self.audioConversionPath = None
+			self.pendingAudioKey = None
+			self.releaseAudioPlayback()
+			QMessageBox.warning(self, "Playback failed", str(error), QMessageBox.Ok)
+
+	def handleAudioConversionFinished(self, exit_code, exit_status):
+		wav_path = self.audioConversionPath
+		self.audioConversionPath = None
+		if wav_path is None:
+			return
+		if exit_status != QProcess.NormalExit or exit_code != 0 or not os.path.isfile(wav_path):
+			self.pendingAudioKey = None
+			self.releaseAudioPlayback()
+			QMessageBox.warning(self, "Playback failed", "vgmstream could not convert the selected audio to WAV.", QMessageBox.Ok)
+			return
+
+		self.audioPlayer.setMedia(QMediaContent(QUrl.fromLocalFile(wav_path)))
+		self.playingAudioKey = self.pendingAudioKey
+		self.pendingAudioKey = None
+		self.audioPlayer.play()
+
+	def handleAudioConversionError(self, error):
+		if error != QProcess.FailedToStart or self.audioConversionPath is None:
+			return
+		self.audioConversionPath = None
+		self.pendingAudioKey = None
+		self.releaseAudioPlayback()
+		QMessageBox.warning(self, "Playback failed", "Could not start the bundled vgmstream audio converter.", QMessageBox.Ok)
+
+	def handlePlaybackError(self, error):
+		if error != QMediaPlayer.NoError:
+			QMessageBox.warning(self, "Playback failed", self.audioPlayer.errorString(), QMessageBox.Ok)
+
+	def updatePlaybackPosition(self, position):
+		if not self.playbackSlider.isSliderDown():
+			self.playbackSlider.setValue(position)
+		self.updatePlaybackTimeLabel()
+
+	def updatePlaybackDuration(self, duration):
+		self.playbackSlider.setRange(0, duration)
+		self.updatePlaybackTimeLabel()
+
+	def updatePlaybackTimeLabel(self):
+		def format_time(milliseconds):
+			seconds = milliseconds // 1000
+			return f"{seconds // 60:02}:{seconds % 60:02}"
+
+		self.playbackTimeLabel.setText(
+			f"{format_time(self.audioPlayer.position())} / {format_time(self.audioPlayer.duration())}"
+		)
+
+	def updatePlaybackControls(self, state):
+		self.pauseButton.setEnabled(state == QMediaPlayer.PlayingState)
+		self.stopButton.setEnabled(state != QMediaPlayer.StoppedState)
+		self.playButton.setText("Resume" if state == QMediaPlayer.PausedState else "Play")
+
+	def resetPlaybackSlider(self):
+		self.playbackSlider.setRange(0, 0)
+		self.playbackSlider.setValue(0)
+		self.playbackTimeLabel.setText("00:00 / 00:00")
+
+	def stopAudioPlayback(self):
+		if self.audioProcess.state() != QProcess.NotRunning:
+			self.audioConversionPath = None
+			self.pendingAudioKey = None
+			self.audioProcess.kill()
+			self.audioProcess.waitForFinished()
+		self.audioPlayer.stop()
+		self.playbackSlider.setValue(0)
+
+	def releaseAudioPlayback(self):
+		self.audioPlayer.stop()
+		self.audioPlayer.setMedia(QMediaContent())
+		self.playingAudioKey = None
+		if self.audioTempDir is not None:
+			self.audioTempDir.cleanup()
+			self.audioTempDir = None
 
 	def addItems(self, parent, element):
 		for folder_name in sorted(element.get("folders", {}).keys()):
@@ -630,6 +848,7 @@ class AnimeWwise(QMainWindow):
 		for file in sorted(element.get("files", []), key=lambda x: x[0]):
 			file_meta = file[1]
 			file_item = QTreeWidgetItem([file[0], f'{round(file_meta["metadata"]["duration"], 1)} seconds', self.displaySize(file_meta["size"]), file_meta["source"], str(hex(file_meta["offset"]))])
+			file_item.setData(0, Qt.UserRole, file_meta)
 			file_item.setFlags(file_item.flags() | Qt.ItemIsUserCheckable)
 			file_item.setCheckState(0, Qt.Unchecked)
 			if parent is None:
@@ -711,6 +930,11 @@ class AnimeWwise(QMainWindow):
 		self.totalProgress.setValue(0)
 		self.fileProgress.setValue(0)
 		print("Reset !")
+
+	def closeEvent(self, event):
+		self.stopAudioPlayback()
+		self.releaseAudioPlayback()
+		super(AnimeWwise, self).closeEvent(event)
 
 	def _appendText(self, text):
 		cursor = self.console.textCursor()

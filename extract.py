@@ -302,7 +302,7 @@ class WwiseExtract:
 		else:
 			output_folder = path(temp_dir.name, "wem")
 
-		self.extract_wem(_input, files, output_folder, retain_structure)
+		self.extract_wem(_input, files, output_folder, retain_structure, progress=progress)
 
 		if _format == "wem":
 			temp_dir.cleanup()
@@ -336,7 +336,7 @@ class WwiseExtract:
 		temp_dir.cleanup()
 		return
 
-	def extract_wem(self, _input, files, output, retain_structure=False):
+	def extract_wem(self, _input, files, output, retain_structure=False, progress=None):
 		print(": Extracting audio as wem")
 		all_sources = list(set([e["source"] for e in files]))
 
@@ -356,7 +356,8 @@ class WwiseExtract:
 			# extract every file from this one
 			for file in [file for file in files if file["source"] == source]:
 				pos += 1
-				self.update_progress(pos, len(files), 1)
+				if progress is not None:
+					self.update_progress(pos, len(files), 1, progress=progress)
 
 				file["source"] = file["source"].split(" (hdiff)")[0]
 				data = self.allocator.read_at(file["source"], file["offset"], file["size"])
@@ -452,12 +453,16 @@ class WwiseExtract:
 		
 	### other ###
 
-	def update_progress(self, current, total, step, update_total=True, update_file=True):
+	def update_progress(self, current, total, step, update_total=True, update_file=True, progress=None):
+		progress = progress if progress is not None else getattr(self, "progress", None)
+		if progress is None:
+			return
+
 		base = 100 / self.steps
 		if update_total:
-			self.progress(["total", current * base / total + base * (step - 1)])
+			progress(["total", current * base / total + base * (step - 1)])
 		if update_file:
-			self.progress(["file", current * 100 / total])
+			progress(["file", current * 100 / total])
 
 	def reset(self):
 		self.mapper = None

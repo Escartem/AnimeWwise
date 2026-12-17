@@ -323,7 +323,7 @@ Subfolders are disabled in this mode, make sure to be in the correct place. For 
         <x>0</x>
         <y>20</y>
         <width>1081</width>
-        <height>551</height>
+        <height>515</height>
        </rect>
       </property>
       <property name="columnCount">
@@ -352,7 +352,7 @@ Subfolders are disabled in this mode, make sure to be in the correct place. For 
       <property name="geometry">
        <rect>
         <x>10</x>
-        <y>580</y>
+        <y>545</y>
         <width>1061</width>
         <height>31</height>
        </rect>
@@ -365,6 +365,33 @@ Subfolders are disabled in this mode, make sure to be in the correct place. For 
          </property>
         </widget>
        </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="playerControlsWidget">
+      <property name="geometry">
+       <rect>
+        <x>10</x>
+        <y>580</y>
+        <width>1061</width>
+        <height>31</height>
+       </rect>
+      </property>
+      <layout class="QHBoxLayout" name="playerControlsLayout">
+       <property name="spacing">
+        <number>6</number>
+       </property>
+       <property name="leftMargin">
+        <number>0</number>
+       </property>
+       <property name="topMargin">
+        <number>0</number>
+       </property>
+       <property name="rightMargin">
+        <number>0</number>
+       </property>
+       <property name="bottomMargin">
+        <number>0</number>
+       </property>
       </layout>
      </widget>
     </widget>
