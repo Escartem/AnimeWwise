@@ -1,3 +1,4 @@
+import argparse
 import os
 import sys
 import json
@@ -14,6 +15,39 @@ from PyQt5.QtCore import QObject, pyqtSignal, pyqtSlot, QThread, QMetaType, Qt
 from PyQt5.QtWidgets import QDesktopWidget, QDialog, QMessageBox, QMainWindow, QApplication, QFileDialog, QHeaderView, QAbstractItemView, QTreeWidgetItem, QAction, QActionGroup
 
 QMetaType.type("QTextCursor")
+
+
+def normalizeMapName(name):
+	return "".join(character for character in name.lower() if character.isalnum())
+
+
+def resolveMapArgument(map_argument, maps):
+	if map_argument is None:
+		return None
+
+	normalized_argument = normalizeMapName(map_argument)
+	normalized_map_id = normalizeMapName(os.path.splitext(os.path.basename(map_argument))[0])
+
+	for index, mapping in enumerate(maps):
+		game = normalizeMapName(mapping["game"])
+		map_name = normalizeMapName(os.path.splitext(mapping["name"])[0])
+		aliases = [
+			game,
+			map_name,
+			*(normalizeMapName(alias) for alias in mapping.get("aliases", []))
+		]
+		if normalized_argument in aliases or normalized_map_id == map_name:
+			return ("builtin", index)
+
+	if os.path.isfile(map_argument):
+		mapping_path = os.path.abspath(map_argument)
+		if os.path.splitext(mapping_path)[1].lower() in (".map", ".json", ".tsv"):
+			return ("custom", mapping_path)
+		raise ValueError("Custom maps must use the .map, .json, or .tsv extension.")
+
+	available_maps = ", ".join(mapping["game"] for mapping in maps)
+	raise ValueError(f"Unknown map '{map_argument}'. Choose a game ({available_maps}) or a custom map file.")
+
 
 class TextEditStream(QObject):
 	append_text = pyqtSignal(str)
@@ -184,7 +218,7 @@ class Updater(QDialog):
 			self.status.setText(data[1])
 
 class AnimeWwise(QMainWindow):
-	def __init__(self):
+	def __init__(self, startup_map=None):
 		super(AnimeWwise, self).__init__()
 		uic.loadUi("gui.ui", self)
 		self.versions = self.getJson("version")
@@ -200,6 +234,7 @@ class AnimeWwise(QMainWindow):
 		self.fileStructure = {"folders": {}, "files": []}
 		self.hasLoadedFiles = False
 		self.setupActions()
+		self.selectStartupMap(startup_map)
 		sys.stdout = TextEditStream(self.console)
 		self.extract = extract.WwiseExtract()
 		self.checkUpdates()
@@ -405,9 +440,12 @@ class AnimeWwise(QMainWindow):
 				os.startfile(self.folders["output"])
 
 	# page 1 - config
-	def loadFiles(self):
+	def loadFiles(self, input_path=None):
 		if self.loadType == "folder":
-			self.setFolder(folder="input")
+			if input_path is not None:
+				self.folders["input"] = os.path.abspath(input_path)
+			else:
+				self.setFolder(folder="input")
 			files = []
 			if self.folders["input"]:
 				if self.pckSubFold.isChecked():
@@ -415,17 +453,18 @@ class AnimeWwise(QMainWindow):
 				else:
 					files = [os.path.join(self.folders["input"], f) for f in os.listdir(self.folders["input"]) if f.endswith(".pck") or f.endswith(".chk")]
 		elif self.loadType == "file":
-			path = QFileDialog.getOpenFileName(self, "Select audio file", "", "PCK Files (*.pck);; CHK Files (*.chk)", options=QFileDialog.Options())
-			self.folders["input"] = os.path.dirname(path[0])
-			files = [path[0]]
+			if input_path is None:
+				path, _ = QFileDialog.getOpenFileName(self, "Select audio file", "", "PCK Files (*.pck);; CHK Files (*.chk)", options=QFileDialog.Options())
+			else:
+				path = os.path.abspath(input_path)
+			self.folders["input"] = os.path.dirname(path)
+			files = [path]
 
 		if len(files) == 0 or files[0] == "":
 			QMessageBox.warning(None, "Warning", "Nothing to load !", QMessageBox.Ok)
 			return
 
 		self.currentInput = self.folders["input"]
-		if not self.folders["input"]:
-			self.currentInput = os.path.dirname(path[0])
 
 		_map = self.getSelectedMap()
 
@@ -445,6 +484,17 @@ class AnimeWwise(QMainWindow):
 
 		self.backgroundWorker.progress.connect(self.progressBarSlot)
 		self.backgroundThread.start()
+
+	def loadStartupInput(self, input_path, include_subfolders=False):
+		input_path = os.path.abspath(input_path)
+		if os.path.isdir(input_path):
+			self.loadType = "folder"
+			self.pckLoadTypeCombo.setCurrentIndex(0)
+			self.pckSubFold.setChecked(include_subfolders)
+		else:
+			self.loadType = "file"
+			self.pckLoadTypeCombo.setCurrentIndex(1)
+		self.loadFiles(input_path)
 
 	def getSelectedMap(self):
 		if self.selectedMapIndex == 0:
@@ -486,6 +536,10 @@ class AnimeWwise(QMainWindow):
 			self.restoreMapSelection()
 			return
 
+		custom_index = self.addCustomMap(mapping_file)
+		self.selectAssetMap(self.loadCustomMapIndex + 1 + custom_index)
+
+	def addCustomMap(self, mapping_file):
 		mapping_file = os.path.abspath(mapping_file)
 		if mapping_file not in self.customMaps:
 			self.customMaps.append(mapping_file)
@@ -498,11 +552,21 @@ class AnimeWwise(QMainWindow):
 			self.mappingMenu.addAction(action)
 			self.mappingGroup.addAction(action)
 			self.mappingActions.append(action)
-			custom_index = len(self.customMaps) - 1
-		else:
-			custom_index = self.customMaps.index(mapping_file)
+		return self.customMaps.index(mapping_file)
 
-		self.selectAssetMap(self.loadCustomMapIndex + 1 + custom_index)
+	def selectStartupMap(self, startup_map):
+		if startup_map is None:
+			return
+		if startup_map[0] == "builtin":
+			index = startup_map[1] + 1
+		else:
+			custom_index = self.addCustomMap(startup_map[1])
+			index = self.loadCustomMapIndex + 1 + custom_index
+		self.selectedMapIndex = index
+		self.mappingActions[index].setChecked(True)
+		previous_block_state = self.assetMap.blockSignals(True)
+		self.assetMap.setCurrentIndex(index)
+		self.assetMap.blockSignals(previous_block_state)
 
 	def restoreMapSelection(self):
 		self.mappingActions[self.selectedMapIndex].setChecked(True)
@@ -719,8 +783,56 @@ class AnimeWwise(QMainWindow):
 		self.console.setTextCursor(cursor)
 		self.console.ensureCursorVisible()
 
+def createArgumentParser(maps=None):
+	parser = argparse.ArgumentParser(description="Extract audio files from Wwise game packages.")
+	parser.add_argument("--input", metavar="PATH", help="preload a folder or a single .pck/.chk file")
+	parser.add_argument(
+		"-r",
+		"--include-subfolders",
+		"--subfolders",
+		action="store_true",
+		help="include .pck/.chk files from subfolders when --input is a folder"
+	)
+	map_help = "preselect a game map or a custom .map/.json/.tsv file"
+	if maps:
+		map_help = f"preselect a game map ({', '.join(mapping['game'] for mapping in maps)}) or a custom .map/.json/.tsv file"
+	parser.add_argument(
+		"--map",
+		metavar="MAP",
+		help=map_help
+	)
+	return parser
+
+
 if __name__ == "__main__":
-	app = QApplication(sys.argv)
-	window = AnimeWwise()
+	try:
+		with open("version.json", "r") as version_file:
+			available_maps = json.load(version_file)["maps"]
+	except (OSError, KeyError, ValueError) as error:
+		available_maps = []
+		version_error = error
+	else:
+		version_error = None
+
+	parser = createArgumentParser(available_maps)
+	args = parser.parse_args()
+	if version_error is not None:
+		parser.error(str(version_error))
+	if args.input:
+		args.input = os.path.abspath(args.input)
+		if not os.path.exists(args.input):
+			parser.error(f"input path does not exist: {args.input}")
+		if os.path.isfile(args.input) and os.path.splitext(args.input)[1].lower() not in (".pck", ".chk"):
+			parser.error("input file must use the .pck or .chk extension")
+
+	try:
+		startup_map = resolveMapArgument(args.map, available_maps)
+	except (OSError, KeyError, ValueError) as error:
+		parser.error(str(error))
+
+	app = QApplication([sys.argv[0]])
+	window = AnimeWwise(startup_map)
 	window.show()
+	if args.input:
+		window.loadStartupInput(args.input, args.include_subfolders)
 	sys.exit(app.exec_())
