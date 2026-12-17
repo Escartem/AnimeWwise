@@ -54,7 +54,10 @@ An easy to use tool to extract audio from some anime games, with the original fi
 > By default, the files extracted from the game don't have names, the mappings are here to help restore the original filenames and paths so it's easier to search, there are only mappings for hoyo games and their coverage varies.
 > The mapping does NOT guarantee to recover all the names !
 7. After that, you can browse the files you loaded, if you messed up and wanna go back, you can select File > Reset to unload everything and go back to the starting screen.
-![image](https://github.com/user-attachments/assets/73e2ece9-9fa7-4149-8674-762adb1ef50c)
+   ![image](https://github.com/user-attachments/assets/73e2ece9-9fa7-4149-8674-762adb1ef50c)
+
+   Select an audio file and use the player controls below the file list to play, pause, stop, or seek through it. Double-clicking a file also starts playback.
+
 > [!WARNING]
 > The duration indicator is known to produce wrong results on music files or sfx, please take note when using it
 8. In the `Extract` menu, you will be able to select what audio you want, choosing the output folder and audio format. You can extract everything or extract the files you selected
